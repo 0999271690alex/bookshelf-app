@@ -1,0 +1,58 @@
+# Run Bookshelf locally with the GCP emulators, no GCP project needed:
+#
+#   cd gce
+#   docker compose up --build
+#
+# Then open http://localhost:8080
+#
+# Datastore and Pub/Sub are the official emulators from the Google Cloud CLI.
+# Cloud Storage is gcp-storage-emulator. Cloud Logging and Error Reporting have
+# no emulator: local_main.py writes them to the console instead.
+# Uploaded images are stored in the emulator, but the page links them to
+# storage.googleapis.com as on GCP, so they do not show in the browser.
+
+x-emulators: &emulators
+  DATASTORE_EMULATOR_HOST: datastore:8081
+  PUBSUB_EMULATOR_HOST: pubsub:8085
+  STORAGE_EMULATOR_HOST: http://storage:9023
+  PROJECT_ID: local-bookshelf
+  CLOUD_STORAGE_BUCKET: local-bookshelf-bucket
+
+services:
+  datastore:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command: >
+      gcloud beta emulators datastore start --project=local-bookshelf
+      --host-port=0.0.0.0:8081 --no-store-on-disk --consistency=1.0
+
+  pubsub:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command: >
+      gcloud beta emulators pubsub start --project=local-bookshelf
+      --host-port=0.0.0.0:8085
+
+  storage:
+    image: python:3.11-slim
+    command: >
+      sh -c "pip install -q gcp-storage-emulator &&
+      gcp-storage-emulator start --host=0.0.0.0 --port=9023 --in-memory
+      --default-bucket=local-bookshelf-bucket"
+
+  bookshelf:
+    build:
+      context: .
+      dockerfile: Dockerfile.local
+    environment: *emulators
+    ports:
+      - "8080:8080"
+    depends_on: [datastore, pubsub, storage]
+    restart: on-failure
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.local
+    command: ["psqworker", "local_main.books_queue"]
+    environment: *emulators
+    depends_on: [datastore, pubsub, storage]
+    restart: on-failure
